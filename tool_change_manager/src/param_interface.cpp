@@ -49,6 +49,7 @@ ParamInterface::ParamInterface(const rclcpp::Node::SharedPtr& node, rclcpp::Logg
 {
   waitForServices("robot_state_publisher", *m_urdf_client);
   waitForServices("srdf_publisher", *m_srdf_client);
+  RCLCPP_INFO(m_log, "Param interface ready");
 }
 
 std::shared_future<RobotDescription> ParamInterface::loadRobotDescription()
@@ -90,7 +91,10 @@ ParamInterface::loadParam(const std::string& name,
                           const rclcpp::AsyncParametersClient::SharedPtr& client) const
 {
   return std::async([this, name, client] {
+    RCLCPP_INFO(m_log, "Getting parameter");
     const auto params = client->get_parameters({name}).get();
+
+    RCLCPP_INFO(m_log, "done");
     if (params.size() != 1)
     {
       throw std::runtime_error{
@@ -107,12 +111,15 @@ ParamInterface::setParam(const std::string& name,
                          const rclcpp::AsyncParametersClient::SharedPtr& client) const
 {
   return std::async([this, name, value, client]() {
+    RCLCPP_INFO(m_log, "Setting parameter");
+
     const auto result = client->set_parameters({rclcpp::Parameter{name, value}}).get();
     if (result.size() != 1)
     {
       throw std::runtime_error{
         fmt::format("Incorrect parameter SetParameterResult size {}, expected 1", result.size())};
     }
+    RCLCPP_INFO(m_log, "Done");
 
     if (!result[0].successful)
     {

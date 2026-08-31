@@ -37,11 +37,48 @@
 
 #include "tool_change_manager/robot_model.h"
 
+#include <chrono>
 #include <fmt/format.h>
 #include <rclcpp/rclcpp.hpp>
 #include <tf2/LinearMath/Quaternion.h>
 
 namespace tool_change_manager {
+
+namespace {
+
+/*! \brief Wait for a future that may be completed outside of the ROS wait-set (e.g. by a
+ *         std::async task), without risking an indefinite block in rcl_wait().
+ *
+ * rclcpp::Executor::spin_until_future_complete() only rechecks the future in between processing
+ * ROS wait-set events (timers, subscriptions, services, graph changes). A future fulfilled by a
+ * plain background thread can become ready while the executor is parked waiting for the next
+ * unrelated ROS event, which may never come - so we poll with a bounded timeout instead of
+ * blocking indefinitely on a single call.
+ */
+template <typename T>
+bool spinUntilFutureCompletePolled(rclcpp::Executor& executor,
+                                   const std::shared_future<T>& future,
+                                   std::chrono::milliseconds poll_period,
+                                   std::chrono::milliseconds timeout)
+{
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  do
+  {
+    const auto ret = executor.spin_until_future_complete(future, poll_period);
+    if (ret == rclcpp::FutureReturnCode::SUCCESS)
+    {
+      return true;
+    }
+    if (ret == rclcpp::FutureReturnCode::INTERRUPTED)
+    {
+      return false;
+    }
+  } while (std::chrono::steady_clock::now() < deadline);
+
+  return false;
+}
+
+} // namespace
 
 std::shared_ptr<ToolChangeManager> ToolChangeManager::create(const rclcpp::Node::SharedPtr& node,
                                                              rclcpp::Executor& executor)
@@ -57,25 +94,31 @@ ToolChangeManager::ToolChangeManager(const rclcpp::Node::SharedPtr& node,
 {
   // Get initial robot description from parameters
   const auto robot_description_future = m_param_interface.loadRobotDescription();
-  if (executor.spin_until_future_complete(robot_description_future) !=
-      rclcpp::FutureReturnCode::SUCCESS)
+  if (!spinUntilFutureCompletePolled(
+        executor, robot_description_future, std::chrono::milliseconds{100},
+        std::chrono::seconds{30}))
   {
     throw std::runtime_error{"Could not read robot description in time"};
   }
   const auto initial_robot_description = robot_description_future.get();
 
   // Create robot model
+
+  RCLCPP_INFO(m_log, "Parsing description");
   m_robot_model = std::make_shared<RobotModel>(initial_robot_description,
                                                readToolParams(*m_node),
                                                node->get_logger().get_child("robot_model"));
+
+  RCLCPP_INFO(m_log, "Parsed description");
   m_robot_model->setChangeCb(
     std::bind(&ToolChangeManager::toolChangeCb, this, std::placeholders::_1));
 
   // Set description based on robot model
   const auto set_base_description_future =
     m_param_interface.setRobotDescription(m_robot_model->createDescription());
-  if (executor.spin_until_future_complete(set_base_description_future) !=
-      rclcpp::FutureReturnCode::SUCCESS)
+  if (!spinUntilFutureCompletePolled(
+        executor, set_base_description_future, std::chrono::milliseconds{100},
+        std::chrono::seconds{30}))
   {
     throw std::runtime_error{"Could not set initial description"};
   }
